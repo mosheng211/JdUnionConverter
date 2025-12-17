@@ -435,6 +435,7 @@ namespace JdUnionConverter
                 else if (request.Url.AbsolutePath == "/convert" && request.HttpMethod == "GET")
                 {
                     string materialUrl = request.QueryString["url"];
+                    Console.WriteLine($"materialUrl：{materialUrl}");
                     if (string.IsNullOrEmpty(materialUrl))
                     {
                         responseString = JsonConvert.SerializeObject(new { success = false, message = "缺少url参数" });
@@ -499,25 +500,54 @@ namespace JdUnionConverter
                 clientPageId = "jingfen_pc"
             });
 
-            string encodedBody = "body=" + HttpUtility.UrlEncode(bodyParam);
-            string escapedBody = encodedBody.Replace("\\", "\\\\").Replace("'", "\\'");
+            // 转义 bodyParam 用于 JS 字符串
+            string escapedBodyParam = bodyParam.Replace("\\", "\\\\").Replace("'", "\\'").Replace("\r", "").Replace("\n", "");
 
             string requestId = Guid.NewGuid().ToString("N");
             string jsCode = $@"
 (async function() {{
     try {{
         const timestamp = Date.now();
-        const uuid = timestamp + '' + Math.floor(Math.random() * 1000000);
+        // uuid = 13位时间戳 + 9位随机数
+        const uuid = timestamp + '' + Math.random().toString().slice(2, 11);
         
-        const response = await fetch('https://api.m.jd.com/api?functionId=ConvertSuperLink&appid=unionpc&_=' + timestamp + '&loginType=3&uuid=' + uuid, {{
+        // 获取 x-api-eid-token
+        let eidToken = '';
+        if (window.jdtRiskContext && window.jdtRiskContext.deviceInfo && window.jdtRiskContext.deviceInfo.jsToken) {{
+            eidToken = window.jdtRiskContext.deviceInfo.jsToken;
+        }}
+        
+        // body 对象
+        const bodyObj = {escapedBodyParam};
+        const bodyStr = JSON.stringify(bodyObj);
+        
+        // 生成 h5st 签名 - appId 必须是 '586ae'
+        let h5st = '';
+        if (window.ParamsSign) {{
+            const instance = new window.ParamsSign({{ appId: '586ae' }});
+            const signParams = {{
+                functionId: 'ConvertSuperLink',
+                appid: 'unionpc',
+                body: bodyStr
+            }};
+            const signResult = instance.signSync(signParams);
+            h5st = signResult.h5st || '';
+        }}
+        
+        // 构建完整 URL - h5st 不能被 URL 编码
+        let apiUrl = 'https://api.m.jd.com/api?functionId=ConvertSuperLink&appid=unionpc&_=' + timestamp + '&loginType=3&uuid=' + uuid;
+        if (eidToken) apiUrl += '&x-api-eid-token=' + encodeURIComponent(eidToken);
+        if (h5st) apiUrl += '&h5st=' + h5st;  // h5st 不编码
+        
+        const response = await fetch(apiUrl, {{
             method: 'POST',
             headers: {{
                 'accept': 'application/json, text/plain, */*',
                 'content-type': 'application/x-www-form-urlencoded',
-                'x-referer-page': 'https://union.jd.com/',
+                'x-referer-page': window.location.href,
                 'x-rp-client': 'h5_1.0.0'
             }},
-            body: '{escapedBody}',
+            body: 'body=' + encodeURIComponent(bodyStr),
             credentials: 'include'
         }});
         
@@ -563,7 +593,7 @@ namespace JdUnionConverter
                         }
                         result = null;
                     }
-
+                    Console.WriteLine($"result：{result}");
                     if (!string.IsNullOrEmpty(result))
                     {
                         tcs.TrySetResult(result);
